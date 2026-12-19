@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,6 +44,13 @@ jobs:
           "$BT/apksigner" verify --verbose "$APK"
           sha256sum "$APK" > "$APK.sha256"
           cat "$APK.sha256"
+      - name: Package Android 8 source code
+        run: |
+          mkdir -p dist /tmp/src/Freedive-Android8-Source
+          git ls-files -co --exclude-standard | grep -v '^\.github/android8-patch\.part' | rsync -a --files-from=- ./ /tmp/src/Freedive-Android8-Source/
+          (cd /tmp/src && zip -qr "$GITHUB_WORKSPACE/dist/Freedive-Android8-Source.zip" Freedive-Android8-Source)
+          sha256sum dist/Freedive-Android8-Source.zip > dist/Freedive-Android8-Source.zip.sha256
+          cat dist/Freedive-Android8-Source.zip.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: Freedive-Control-Android8
@@ -60,4 +67,4 @@ jobs:
               --notes "Debug-signed APK for Android 8.0+ (API 26). Package: dev.freedive.control. Built by GitHub Actions from the android8-support patch." \
               --prerelease
           fi
-          gh release upload "$TAG" dist/Freedive-Control-Android8.apk dist/Freedive-Control-Android8.apk.sha256 --clobber
+          gh release upload "$TAG" dist/Freedive-Control-Android8.apk dist/Freedive-Control-Android8.apk.sha256 dist/Freedive-Android8-Source.zip dist/Freedive-Android8-Source.zip.sha256 --clobber
