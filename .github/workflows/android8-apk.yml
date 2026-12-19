@@ -1,0 +1,63 @@
+name: Android 8 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android8-apk.yml'
+      - '.github/android8-patch.part1'
+      - '.github/android8-patch.part2'
+      - '.github/android8-patch.part3'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android8-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Apply Android 8 compatibility patch
+        run: cat .github/android8-patch.part1 .github/android8-patch.part2 .github/android8-patch.part3 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+      - name: Build Freedive Control APK
+        run: ./gradlew assembleControlDebug --console=plain
+      - name: Prepare and verify APK
+        run: |
+          mkdir -p dist
+          APK=dist/Freedive-Control-Android8.apk
+          cp build/outputs/apk/control/debug/freedive-control-debug.apk "$APK"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/aapt" dump badging "$APK" | grep -E '^package:|^sdkVersion:|^targetSdkVersion:'
+          "$BT/apksigner" verify --verbose "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+          cat "$APK.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Freedive-Control-Android8
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish downloadable release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android8-apk
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Freedive Control for Android 8+" \
+              --notes "Debug-signed APK for Android 8.0+ (API 26). Package: dev.freedive.control. Built by GitHub Actions from the android8-support patch." \
+              --prerelease
+          fi
+          gh release upload "$TAG" dist/Freedive-Control-Android8.apk dist/Freedive-Control-Android8.apk.sha256 --clobber
