@@ -9,6 +9,10 @@ on:
       - '.github/android8-patch.part1'
       - '.github/android8-patch.part2'
       - '.github/android8-patch.part3'
+      - '.github/android8-update.part1'
+      - '.github/android8-update.part2'
+      - '.github/android8-update.part3'
+      - '.github/android8-update.part4'
 
 permissions:
   contents: write
@@ -32,6 +36,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Apply Android 8 compatibility patch
         run: cat .github/android8-patch.part1 .github/android8-patch.part2 .github/android8-patch.part3 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+      - name: Apply Android 8 speed, typing and mark update
+        run: cat .github/android8-update.part1 .github/android8-update.part2 .github/android8-update.part3 .github/android8-update.part4 | base64 -d | gzip -dc | git apply --whitespace=nowarn
       - name: Build Freedive Control APK
         run: ./gradlew assembleControlDebug --console=plain
       - name: Prepare and verify APK
@@ -47,7 +53,7 @@ jobs:
       - name: Package Android 8 source code
         run: |
           mkdir -p dist /tmp/src/Freedive-Android8-Source
-          git ls-files -co --exclude-standard | grep -v '^\.github/android8-patch\.part' | rsync -a --files-from=- ./ /tmp/src/Freedive-Android8-Source/
+          git ls-files -co --exclude-standard | grep -v -E '^\.github/android8-(patch|update)\.part' | rsync -a --files-from=- ./ /tmp/src/Freedive-Android8-Source/
           (cd /tmp/src && zip -qr "$GITHUB_WORKSPACE/dist/Freedive-Android8-Source.zip" Freedive-Android8-Source)
           sha256sum dist/Freedive-Android8-Source.zip > dist/Freedive-Android8-Source.zip.sha256
           cat dist/Freedive-Android8-Source.zip.sha256
