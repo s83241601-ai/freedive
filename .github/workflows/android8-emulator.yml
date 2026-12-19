@@ -77,15 +77,19 @@ jobs:
             adb shell settings put secure accessibility_enabled 1
             adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
-            adb exec-out screencap -p > out/screen-app.png
+            adb shell screencap -p /sdcard/screen-app.png || true
+            adb exec-out cat /sdcard/screen-app.png > out/screen-app.png 2>/dev/null || true
             adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
             code=$?
             cat out/emulator-test.log
             for f in mark-circle mark-box mark-arrow
             do
-              adb exec-out run-as dev.freedive.control cat "files/$f.png" > "out/$f.png" 2>/dev/null || true
+              adb exec-out cat "/sdcard/Android/data/dev.freedive.control/files/$f.png" > "out/$f.png" 2>/dev/null || true
+              if [ ! -s "out/$f.png" ]; then
+                adb exec-out run-as dev.freedive.control cat "files/$f.png" > "out/$f.png" 2>/dev/null || true
+              fi
             done
-            adb logcat -d -t 500 > out/logcat.txt || true
+            adb logcat -d > out/logcat.txt 2>/dev/null || true
             find out -type f -empty -delete
             test "$code" -eq 0
             grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
