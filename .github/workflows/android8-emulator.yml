@@ -1,0 +1,298 @@
+name: Android 8 Emulator Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android8-emulator.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android8-emulator
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Apply Android 8 patches
+        run: |
+          cat .github/android8-patch.part1 .github/android8-patch.part2 .github/android8-patch.part3 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+          cat .github/android8-update.part1 .github/android8-update.part2 .github/android8-update.part3 .github/android8-update.part4 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+      - name: Add Android 8 emulator check test
+        run: |
+          mkdir -p src/androidTestControl/kotlin/dev/freedive
+          cat > src/androidTestControl/kotlin/dev/freedive/Android8CheckTest.kt <<'EOF'
+          package dev.freedive
+
+          import android.app.UiAutomation
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Rect
+          import android.os.SystemClock
+          import android.view.View
+          import android.widget.EditText
+          import android.widget.TextView
+          import androidx.test.platform.app.InstrumentationRegistry
+          import androidx.test.uiautomator.Configurator
+          import androidx.test.uiautomator.UiDevice
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.util.concurrent.TimeUnit
+          import org.junit.After
+          import org.junit.Assert.assertTrue
+          import org.junit.Assume.assumeTrue
+          import org.junit.Before
+          import org.junit.Test
+
+          // Dedicated Android 8.0 emulator check: real Settings app, real accessibility service, typed mark commands.
+          class Android8CheckTest {
+              private val inst = InstrumentationRegistry.getInstrumentation()
+              private val context = inst.targetContext
+              private val device = UiDevice.getInstance(inst)
+              private val config = Configurator.getInstance()
+              private val previous = config.uiAutomationFlags
+              private lateinit var service: ControlService
+              private fun main(action: () -> Unit) = inst.runOnMainSync(action)
+
+              @Before fun open() {
+                  assumeTrue(InstrumentationRegistry.getArguments().getString("android8check") == "true")
+                  config.uiAutomationFlags = previous or UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
+                  check(device.executeShellCommand("getprop ro.boot.qemu").trim() == "1")
+                  device.pressHome()
+                  service = device.awaitControl()
+                  device.waitForIdle()
+              }
+
+              @After fun close() {
+                  if (::service.isInitialized) main { service.hide() }
+                  config.uiAutomationFlags = previous
+              }
+
+              private fun field(target: Any, name: String): Any? {
+                  var type: Class<*>? = target.javaClass
+                  while (type != null) {
+                      try {
+                          return type.getDeclaredField(name).apply { isAccessible = true }.get(target)
+                      } catch (_: NoSuchFieldException) {
+                          type = type.superclass
+                      }
+                  }
+                  return null
+              }
+
+              private fun openPanel(): Any {
+                  main {
+                      check(service.showHandle())
+                      service.open()
+                  }
+                  val end = SystemClock.elapsedRealtime() + 10_000
+                  while (SystemClock.elapsedRealtime() < end) {
+                      var panel: Any? = null
+                      var ready = false
+                      main {
+                          panel = field(service, "panel")
+                          val root = panel?.let { field(it, "root") as? View }
+                          ready = root?.findViewById<EditText>(R.id.screen_text)?.isEnabled == true
+                      }
+                      if (ready) return checkNotNull(panel)
+                      SystemClock.sleep(50)
+                  }
+                  error("Control panel did not open")
+              }
+
+              private fun submit(panel: Any, command: String) {
+                  main {
+                      val root = field(panel, "root") as View
+                      root.findViewById<EditText>(R.id.screen_text).setText(command)
+                      val button = root.findViewById<View>(R.id.screen_submit)
+                      check(button != null && button.performClick()) { "Submit unavailable for $command" }
+                  }
+              }
+
+              private fun panelStatus(panel: Any): String {
+                  var text = ""
+                  main {
+                      val root = field(panel, "root") as? View
+                      text = root?.findViewById<TextView>(R.id.screen_progress)?.text?.toString().orEmpty()
+                  }
+                  return text
+              }
+
+              private fun artwork(panel: Any): ScreenArtwork? {
+                  var layer: ScreenArtwork? = null
+                  main {
+                      layer = field(panel, "artwork") as? ScreenArtwork
+                  }
+                  return layer?.takeIf { it.visibility == View.VISIBLE && it.isAttachedToWindow }
+              }
+
+              private fun awaitArtwork(panel: Any, command: String): ScreenArtwork {
+                  val end = SystemClock.elapsedRealtime() + 12_000
+                  while (SystemClock.elapsedRealtime() < end) {
+                      artwork(panel)?.let { return it }
+                      SystemClock.sleep(80)
+                  }
+                  error("No mark for '$command' (status: ${panelStatus(panel)})")
+              }
+
+              // Render the real GuideInk view to a PNG so the drawn shape can be checked visually.
+              private fun render(layer: ScreenArtwork, output: File): Int {
+                  var changed = 0
+                  main {
+                      val ink = layer.getChildAt(0)
+                      val bitmap = Bitmap.createBitmap(layer.width, layer.height, Bitmap.Config.ARGB_8888)
+                      val canvas = Canvas(bitmap)
+                      canvas.drawColor(Color.WHITE)
+                      ink.draw(canvas)
+                      var count = 0
+                      for (y in 0 until bitmap.height step 2) for (x in 0 until bitmap.width step 2) {
+                          val pixel = bitmap.getPixel(x, y)
+                          if (Color.red(pixel) < 240 || Color.green(pixel) < 240 || Color.blue(pixel) < 240) count++
+                      }
+                      changed = count
+                      output.parentFile?.mkdirs()
+                      FileOutputStream(output).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                      bitmap.recycle()
+                  }
+                  return changed
+              }
+
+              private fun settingsLabel(screen: ControlScreen): String {
+                  val stop = Rect(
+                      service.area.left + service.anchorX, service.area.top + service.anchorY,
+                      service.area.left + service.anchorX + service.size, service.area.top + service.anchorY + service.size
+                  ).apply { inset(-service.size, -service.size) }
+                  val counts = screen.targets.groupingBy { it.label.lowercase() }.eachCount()
+                  val label = screen.targets.firstOrNull { target ->
+                      target.visibleName && !target.editor && target.label.length in 3..22 &&
+                          target.label.all { it.isLetterOrDigit() || it == ' ' || it == '&' || it == '-' } &&
+                          counts[target.label.lowercase()] == 1 &&
+                          !Rect.intersects(stop, Rect(target.left, target.top, target.right, target.bottom)) &&
+                          screen.resolve(ControlStep.Point(target.label)) === target
+                  }?.label
+                  return checkNotNull(label) { "No usable label in ${screen.targets.map { it.label }}" }
+              }
+
+              @Test fun circleBoxAndArrowDrawOverSettingsOnAndroid8() {
+                  device.executeShellCommand("am start -W -a android.settings.SETTINGS")
+                  var found: ControlScreen? = null
+                  for (i in 0 until 20) {
+                      SystemClock.sleep(500)
+                      val screen = try {
+                          service.reads.submit<ControlScreen?> { service.tree.snapshot() }.get(8, TimeUnit.SECONDS)
+                      } catch (_: RuntimeException) {
+                          null
+                      }
+                      if (screen?.packageName == "com.android.settings" && screen.targets.isNotEmpty()) {
+                          found = screen
+                          break
+                      }
+                  }
+                  val settings = checkNotNull(found) { "Settings not readable" }
+                  val label = settingsLabel(settings)
+                  val output = requireNotNull(context.filesDir)
+                  for ((command, name) in listOf(
+                      "Circle $label" to "mark-circle", "Box $label" to "mark-box", "Arrow to $label" to "mark-arrow"
+                  )) {
+                      val panel = openPanel()
+                      submit(panel, command)
+                      val layer = awaitArtwork(panel, command)
+                      // Let the stroke animation finish before rendering the real Android 8 view.
+                      SystemClock.sleep(1400)
+                      assertTrue("$command vanished before it stayed up", artwork(panel) === layer)
+                      val pixels = render(layer, File(output, "$name.png"))
+                      assertTrue("$command drew almost nothing ($pixels pixels)", pixels > 20)
+                      main { service.showHandle() }
+                      val end = SystemClock.elapsedRealtime() + 5000
+                      while (artwork(panel) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+                  }
+              }
+          }
+          EOF
+      - name: Build app and device test APK
+        run: ./gradlew assembleControlDebug assembleControlDebugAndroidTest --console=plain
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Android 8.0 system image
+        timeout-minutes: 8
+        env:
+          IMAGE: "system-images\x3Bandroid-26\x3Bgoogle_apis\x3Bx86_64"
+        run: |
+          for delay in 0 5 15
+          do
+            sleep "$delay"
+            if "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator "$IMAGE" < <(yes) > /dev/null
+            then
+              exit 0
+            fi
+            echo "::warning::Android SDK download failed for $IMAGE"
+          done
+          exit 1
+      - name: Run Freedive on an Android 8.0 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            mkdir -p out
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb install -r build/outputs/apk/control/debug/*.apk
+            adb install -r build/outputs/apk/androidTest/control/debug/*.apk
+            adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO
+            adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService
+            adb shell settings put secure accessibility_enabled 1
+            adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
+            sleep 2
+            adb exec-out screencap -p > out/screen-app.png
+            adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
+            code=$?
+            cat out/emulator-test.log
+            for f in mark-circle mark-box mark-arrow
+            do
+              adb exec-out run-as dev.freedive.control cat "files/$f.png" > "out/$f.png" 2>/dev/null || true
+            done
+            adb logcat -d -t 500 > out/logcat.txt || true
+            test "$code" -eq 0
+            grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
+      - name: Save emulator output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android8-emulator-output
+          path: out/*
+          if-no-files-found: warning
+      - name: Publish emulator check images
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android8-emulator
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Android 8.0 emulator check" \
+              --notes "Automated Android 8.0 emulator output: app screen, rendered circle, box and arrow marks, test log and logcat." \
+              --prerelease
+          fi
+          for file in out/*; do
+            test -s "$file" && gh release upload "$TAG" "$file" --clobber
+          done
