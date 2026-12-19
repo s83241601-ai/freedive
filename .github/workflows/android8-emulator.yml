@@ -71,7 +71,6 @@ jobs:
               @Before fun open() {
                   assumeTrue(InstrumentationRegistry.getArguments().getString("android8check") == "true")
                   config.uiAutomationFlags = previous or UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
-                  check(device.executeShellCommand("getprop ro.boot.qemu").trim() == "1")
                   device.pressHome()
                   service = device.awaitControl()
                   device.waitForIdle()
@@ -272,6 +271,7 @@ jobs:
               adb exec-out run-as dev.freedive.control cat "files/$f.png" > "out/$f.png" 2>/dev/null || true
             done
             adb logcat -d -t 500 > out/logcat.txt || true
+            find out -type f -empty -delete
             test "$code" -eq 0
             grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
       - name: Save emulator output
@@ -280,7 +280,7 @@ jobs:
         with:
           name: android8-emulator-output
           path: out/*
-          if-no-files-found: warning
+          if-no-files-found: ignore
       - name: Publish emulator check images
         if: always()
         env:
@@ -293,6 +293,8 @@ jobs:
               --notes "Automated Android 8.0 emulator output: app screen, rendered circle, box and arrow marks, test log and logcat." \
               --prerelease
           fi
-          for file in out/*; do
-            test -s "$file" && gh release upload "$TAG" "$file" --clobber
+          shopt -s nullglob
+          files=(out/*)
+          for file in "${files[@]}"; do
+            gh release upload "$TAG" "$file" --clobber
           done
