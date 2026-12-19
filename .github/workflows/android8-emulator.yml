@@ -170,25 +170,29 @@ jobs:
                   return changed
               }
 
-              private fun settingsLabel(screen: ControlScreen): String {
+              private fun targetLabel(screen: ControlScreen): String {
                   val stop = Rect(
                       service.area.left + service.anchorX, service.area.top + service.anchorY,
                       service.area.left + service.anchorX + service.size, service.area.top + service.anchorY + service.size
                   ).apply { inset(-service.size, -service.size) }
+                  val safe = Rect(service.area).apply { inset(service.size / 2, service.size / 2) }
                   val counts = screen.targets.groupingBy { it.label.lowercase() }.eachCount()
-                  val label = screen.targets.firstOrNull { target ->
+                  val usable = screen.targets.filter { target ->
                       target.visibleName && !target.editor && target.label.length in 3..22 &&
                           target.label.all { it.isLetterOrDigit() || it == ' ' || it == '&' || it == '-' } &&
                           counts[target.label.lowercase()] == 1 &&
                           !Rect.intersects(stop, Rect(target.left, target.top, target.right, target.bottom)) &&
+                          safe.contains(Rect(target.left, target.top, target.right, target.bottom)) &&
                           screen.resolve(ControlStep.Point(target.label)) === target
-                  }?.label
+                  }
+                  val label = (usable.firstOrNull { it.label in setOf("Tide", "Reef") } ?: usable.firstOrNull())?.label
                   return checkNotNull(label) { "No usable label in ${screen.targets.map { it.label }}" }
               }
 
-              @Test fun circleBoxAndArrowDrawOverSettingsOnAndroid8() {
-                  device.executeShellCommand("am start -W -a android.settings.SETTINGS")
+              @Test fun circleBoxAndArrowDrawOverAnotherAppOnAndroid8() {
+                  device.executeShellCommand("am start -W -n dev.freedive/.MainActivity")
                   var found: ControlScreen? = null
+                  var lastPackage: String? = null
                   for (i in 0 until 20) {
                       SystemClock.sleep(500)
                       val screen = try {
@@ -196,13 +200,14 @@ jobs:
                       } catch (_: RuntimeException) {
                           null
                       }
-                      if (screen?.packageName == "com.android.settings" && screen.targets.isNotEmpty()) {
+                      lastPackage = screen?.packageName
+                      if (screen?.packageName == "dev.freedive" && screen.targets.isNotEmpty()) {
                           found = screen
                           break
                       }
                   }
-                  val settings = checkNotNull(found) { "Settings not readable" }
-                  val label = settingsLabel(settings)
+                  val app = checkNotNull(found) { "Test app not readable (last package: $lastPackage)" }
+                  val label = targetLabel(app)
                   val output = requireNotNull(context.filesDir)
                   for ((command, name) in listOf(
                       "Circle $label" to "mark-circle", "Box $label" to "mark-box", "Arrow to $label" to "mark-arrow"
@@ -223,7 +228,7 @@ jobs:
           }
           EOF
       - name: Build app and device test APK
-        run: ./gradlew assembleControlDebug assembleControlDebugAndroidTest --console=plain
+        run: ./gradlew assembleControlDebug assembleTypedDebug assembleControlDebugAndroidTest --console=plain
       - name: Enable emulator acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -256,6 +261,7 @@ jobs:
             mkdir -p out
             adb shell settings put secure show_ime_with_hard_keyboard 1
             adb install -r build/outputs/apk/control/debug/*.apk
+            adb install -r build/outputs/apk/typed/debug/*.apk
             adb install -r build/outputs/apk/androidTest/control/debug/*.apk
             adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO
             adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService
