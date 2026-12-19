@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/android8-emulator.yml'
       - '.github/android8-emulator-test.kt'
+      - '.github/android8-tasks-test.kt'
+      - '.github/android8-focus.part1'
 
 permissions:
   contents: write
@@ -32,10 +34,12 @@ jobs:
         run: |
           cat .github/android8-patch.part1 .github/android8-patch.part2 .github/android8-patch.part3 | base64 -d | gzip -dc | git apply --whitespace=nowarn
           cat .github/android8-update.part1 .github/android8-update.part2 .github/android8-update.part3 .github/android8-update.part4 | base64 -d | gzip -dc | git apply --whitespace=nowarn
-      - name: Add Android 8 emulator check test
+          cat .github/android8-focus.part1 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+      - name: Add Android 8 emulator check tests
         run: |
           mkdir -p src/androidTestControl/kotlin/dev/freedive
           cp .github/android8-emulator-test.kt src/androidTestControl/kotlin/dev/freedive/Android8CheckTest.kt
+          cp .github/android8-tasks-test.kt src/androidTestControl/kotlin/dev/freedive/Android8TasksTest.kt
       - name: Build app and device test APK
         run: ./gradlew assembleControlDebug assembleTypedDebug assembleControlDebugAndroidTest --console=plain
       - name: Enable emulator acceleration
@@ -67,29 +71,31 @@ jobs:
           profile: pixel_2
           disable-animations: true
           script: |
-            mkdir -p out || true
-            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
-            adb install -r build/outputs/apk/control/debug/*.apk || true
-            adb install -r build/outputs/apk/typed/debug/*.apk || true
-            adb install -r build/outputs/apk/androidTest/control/debug/*.apk || true
-            adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO || true
-            adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService || true
-            adb shell settings put secure accessibility_enabled 1 || true
-            adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity || true
+            set +e
+            mkdir -p out
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb install -r build/outputs/apk/control/debug/*.apk
+            adb install -r build/outputs/apk/typed/debug/*.apk
+            adb install -r build/outputs/apk/androidTest/control/debug/*.apk
+            adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO
+            adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService
+            adb shell settings put secure accessibility_enabled 1
+            adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
-            adb logcat -c || true
-            adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1 || true
-            adb logcat -d -v raw -s System.out:I > out/emulator-test.stdout.log 2>&1 || true
-            (grep -v '^ANDROID8_IMAGE' out/emulator-test.log | tail -30) > out/summary.txt || true
-            (grep '^ANDROID8_NOTE' out/emulator-test.stdout.log | cut -c1-3000 | tail -5) >> out/summary.txt || true
+            adb shell am instrument -w -r -e android8check true -e android8tasks true -e class dev.freedive.Android8CheckTest,dev.freedive.Android8TasksTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
+            (grep -vE '^ANDROID8_(IMAGE|PART)' out/emulator-test.log | tail -30) > out/summary.txt || true
+            grep -E '^ANDROID8_(TASK|SUMMARY|PKG|LABELS|NOTE)' out/emulator-test.log > out/tasks.txt || true
             true
       - name: Check emulator result
         run: |
           cat out/summary.txt
-          grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.stdout.log
-          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.stdout.log
-          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.stdout.log
+          echo '--- tasks ---'
+          cat out/tasks.txt
+          grep -qE '^OK \(2 tests\)' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.log
+          grep -q '^ANDROID8_SUMMARY ' out/emulator-test.log
       - name: Save emulator output
         if: always()
         uses: actions/upload-artifact@v7
@@ -97,7 +103,7 @@ jobs:
           name: android8-emulator-output
           path: out/*
           if-no-files-found: ignore
-      - name: Publish emulator check output
+      - name: Publish emulator check images
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,7 +113,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" \
               --title "Android 8.0 emulator check" \
-              --notes "Automated Android 8.0 emulator output: Freedive test log with rendered circle, box and arrow marks." \
+              --notes "Automated Android 8.0 emulator output: app screen, rendered marks, drawings, task results, test log and logcat." \
               --prerelease
           fi
           shopt -s nullglob
