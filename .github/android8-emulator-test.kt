@@ -57,24 +57,66 @@ class Android8CheckTest {
         return null
     }
 
-    private fun openPanel(): Any {
-        main {
-            check(service.showHandle())
-            service.open()
+    private fun state(): String {
+        val active = try {
+            service.reads.submit<String> {
+                val id = service.tree.activeWindowId()
+                val snap = service.tree.snapshot()?.let { "${it.packageName}#${it.windowId}(${it.targets.size})" } ?: "null"
+                "activeId=$id snap=$snap"
+            }.get(8, TimeUnit.SECONDS)
+        } catch (error: Exception) {
+            "read error $error"
         }
-        val end = SystemClock.elapsedRealtime() + 10_000
-        while (SystemClock.elapsedRealtime() < end) {
-            var panel: Any? = null
-            var ready = false
-            main {
-                panel = field(service, "panel")
-                val root = panel?.let { field(it, "root") as? View }
-                ready = root?.findViewById<EditText>(R.id.screen_text)?.isEnabled == true
+        val focus = try {
+            device.executeShellCommand("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'").trim().replace("\n", " / ")
+        } catch (error: Exception) {
+            "focus error $error"
+        }
+        val windows = try {
+            service.withWindows { list ->
+                list.joinToString(" ; ") { window ->
+                    val pkg = try {
+                        window.root?.packageName
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                    "${window.id}:${window.type}:${if (window.isActive) "A" else "-"}:${if (window.isFocused) "F" else "-"}:$pkg"
+                }
             }
-            if (ready) return checkNotNull(panel)
-            SystemClock.sleep(50)
+        } catch (error: Exception) {
+            "windows error $error"
         }
-        error("Control panel did not open")
+        return "$active focus=[$focus] windows=[$windows]"
+    }
+
+    private fun openPanel(): Any {
+        var reason = ""
+        repeat(6) {
+            main {
+                check(service.showHandle())
+                service.open()
+            }
+            val end = SystemClock.elapsedRealtime() + 5000
+            while (SystemClock.elapsedRealtime() < end) {
+                var panel: Any? = null
+                var ready = false
+                main {
+                    panel = field(service, "panel")
+                    val root = panel?.let { field(it, "root") as? View }
+                    ready = root?.findViewById<EditText>(R.id.screen_text)?.isEnabled == true
+                }
+                if (ready) {
+                    val runner = panel?.let { field(it, "runner") }
+                    if (runner != null && field(runner, "origin") != null) return checkNotNull(panel)
+                    reason = "runner has no readable app"
+                    break
+                }
+                SystemClock.sleep(50)
+            }
+            main { service.showHandle() }
+            SystemClock.sleep(400)
+        }
+        error("Control panel did not open: $reason ${state()}")
     }
 
     private fun submit(panel: Any, command: String) {
@@ -109,7 +151,7 @@ class Android8CheckTest {
             artwork(panel)?.let { return it }
             SystemClock.sleep(80)
         }
-        error("No mark for '$command' (status: ${panelStatus(panel)})")
+        error("No mark for '$command' (status: ${panelStatus(panel)}) ${state()}")
     }
 
     // Render the real GuideInk view to a PNG so the drawn shape can be checked visually.
@@ -172,9 +214,9 @@ class Android8CheckTest {
                 break
             }
         }
-        val app = checkNotNull(found) { "Test app not readable (last package: $lastPackage)" }
+        val app = checkNotNull(found) { "Test app not readable (last package: $lastPackage) ${state()}" }
         val label = targetLabel(app)
-        val output = requireNotNull(context.filesDir)
+        val output = requireNotNull(context.getExternalFilesDir(null) ?: context.filesDir)
         for ((command, name) in listOf(
             "Circle $label" to "mark-circle", "Box $label" to "mark-box", "Arrow to $label" to "mark-arrow"
         )) {
