@@ -64,11 +64,6 @@ class Android8CheckTest {
         } catch (error: Exception) {
             "read error $error"
         }
-        val focus = try {
-            device.executeShellCommand("dumpsys window windows | grep mCurrentFocus").trim()
-        } catch (error: Exception) {
-            "focus error $error"
-        }
         val windows = try {
             service.withWindows { list ->
                 list.joinToString(" ; ") { window ->
@@ -78,17 +73,17 @@ class Android8CheckTest {
         } catch (error: Exception) {
             "windows error $error"
         }
-        return "$active focus=[$focus] windows=[$windows]"
+        return "$active windows=[$windows]"
     }
 
-    private fun openPanel(): Any {
+    private fun openPanel(notes: StringBuilder): Any {
         var reason = ""
-        repeat(6) {
+        repeat(4) {
             main {
                 check(service.showHandle())
                 service.open()
             }
-            val end = SystemClock.elapsedRealtime() + 5000
+            val end = SystemClock.elapsedRealtime() + 2500
             while (SystemClock.elapsedRealtime() < end) {
                 var panel: Any? = null
                 var ready = false
@@ -100,15 +95,36 @@ class Android8CheckTest {
                 if (ready) {
                     val runner = panel?.let { field(it, "runner") }
                     if (runner != null && field(runner, "origin") != null) return checkNotNull(panel)
-                    reason = "runner has no readable app"
+                    reason = "panel ready, origin pending"
                     break
                 }
                 SystemClock.sleep(50)
             }
+            val diag = try {
+                service.reads.submit<String> {
+                    val id = service.tree.activeWindowId()
+                    val screen = id?.let { service.tree.initialScreen(it) }
+                    "activeId=$id screen=${screen?.packageName}#${screen?.windowId}(${screen?.targets?.size})"
+                }.get(3, TimeUnit.SECONDS)
+            } catch (error: Exception) {
+                "diag error $error"
+            }
+            val panelNow = panelOrNull()
+            val status = if (panelNow != null) panelStatus(panelNow) else ""
+            notes.append("open fail: $reason; $diag; status=[$status]; ${state()}; ")
+            println("ANDROID8_NOTE ${notes.toString().takeLast(1800)}")
             main { service.showHandle() }
             SystemClock.sleep(400)
         }
-        error("Control panel did not open: $reason ${state()}")
+        error("Control panel did not open: $notes")
+    }
+
+    private fun panelOrNull(): Any? {
+        var panel: Any? = null
+        main {
+            panel = field(service, "panel")
+        }
+        return panel
     }
 
     private fun origin(panel: Any): ControlScreen? {
@@ -154,10 +170,10 @@ class Android8CheckTest {
                     if (a.caption != b.caption) out.append("caption; ")
                     if (a.draggable != b.draggable) out.append("draggable; ")
                 }
-                if (out.length > 1800) break
+                if (out.length > 1500) break
             }
         }
-        return out.toString().take(2200)
+        return out.toString().take(1800)
     }
 
     private fun submit(panel: Any, command: String) {
@@ -217,6 +233,20 @@ class Android8CheckTest {
         return changed
     }
 
+    // Logcat cuts lines at about 4 KB, so print the PNG as numbered parts of 800 characters.
+    private fun printImage(name: String, pixels: Int, file: File) {
+        val data = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        println("ANDROID8_IMAGE $name $pixels $data".let { if (it.length < 900) it else "ANDROID8_IMAGE $name $pixels ${data.length}" })
+        var index = 0
+        var part = 0
+        while (index < data.length) {
+            val end = minOf(index + 800, data.length)
+            println("ANDROID8_PART $name $part ${data.substring(index, end)}")
+            index = end
+            part++
+        }
+    }
+
     private fun targetLabel(screen: ControlScreen): String {
         val stop = Rect(
             service.area.left + service.anchorX, service.area.top + service.anchorY,
@@ -267,7 +297,15 @@ class Android8CheckTest {
             var pixels = 0
             var panel: Any? = null
             for (attempt in 1..4) {
-                val current = openPanel()
+                val current = try {
+                    openPanel(notes)
+                } catch (error: Exception) {
+                    notes.append("$command try $attempt open error: ${error.message?.take(200)}; ")
+                    println("ANDROID8_NOTE ${notes.toString().takeLast(1800)}")
+                    main { service.showHandle() }
+                    SystemClock.sleep(500)
+                    continue
+                }
                 panel = current
                 submit(current, command)
                 val shown = awaitArtwork(current, 7)
@@ -298,6 +336,7 @@ class Android8CheckTest {
                     val cause = if (before != null && now != null && before != now) difference(before, now) else "no diff"
                     notes.append("$command try $attempt: [$status] [$cause] ${state()} ")
                 }
+                println("ANDROID8_NOTE ${notes.toString().takeLast(1800)}")
                 main { service.showHandle() }
                 val end = SystemClock.elapsedRealtime() + 3000
                 while (artwork(current) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
@@ -307,12 +346,11 @@ class Android8CheckTest {
             val okFile = file
             check(okLayer != null && okFile != null) { "No mark for '$command': $notes" }
             // Put the rendered PNG in the test log so CI can publish it without adb pull.
-            println("ANDROID8_IMAGE $name $pixels " + Base64.encodeToString(okFile.readBytes(), Base64.NO_WRAP))
+            printImage(name, pixels, okFile)
             main { service.showHandle() }
             val last = panel
             val end = SystemClock.elapsedRealtime() + 3000
             while (last != null && artwork(last) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
         }
-        if (notes.isNotEmpty()) println("ANDROID8_NOTE $notes")
     }
 }
