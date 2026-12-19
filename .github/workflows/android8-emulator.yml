@@ -82,9 +82,11 @@ jobs:
             adb shell settings put secure accessibility_enabled 1
             adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
+            adb logcat -c || true
             adb shell am instrument -w -r -e android8check true -e android8tasks true -e class dev.freedive.Android8CheckTest,dev.freedive.Android8TasksTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
+            adb logcat -d -v raw -s System.out:I > out/emulator-test.stdout.log || true
             (grep -vE '^ANDROID8_(IMAGE|PART)' out/emulator-test.log | tail -30) > out/summary.txt || true
-            grep -E '^ANDROID8_(TASK|SUMMARY|PKG|LABELS|NOTE)' out/emulator-test.log > out/tasks.txt || true
+            grep -aE '^ANDROID8_(TASK|SUMMARY|PKG|LABELS|NOTE)' out/emulator-test.stdout.log > out/tasks.txt || true
             true
       - name: Check emulator result
         run: |
@@ -92,10 +94,10 @@ jobs:
           echo '--- tasks ---'
           cat out/tasks.txt
           grep -qE '^OK \(2 tests\)' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.log
-          grep -q '^ANDROID8_SUMMARY ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.stdout.log
+          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.stdout.log
+          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.stdout.log
+          grep -q '^ANDROID8_SUMMARY ' out/emulator-test.stdout.log
       - name: Save emulator output
         if: always()
         uses: actions/upload-artifact@v7
