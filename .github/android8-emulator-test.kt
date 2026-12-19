@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
+import android.util.Base64
 import android.view.View
 import android.widget.EditText
 import android.widget.TextView
@@ -226,8 +227,11 @@ class Android8CheckTest {
             // Let the stroke animation finish before rendering the real Android 8 view.
             SystemClock.sleep(1400)
             assertTrue("$command vanished before it stayed up", artwork(panel) === layer)
-            val pixels = render(layer, File(output, "$name.png"))
+            val file = File(output, "$name.png")
+            val pixels = render(layer, file)
             assertTrue("$command drew almost nothing ($pixels pixels)", pixels > 20)
+            // Put the rendered PNG in the test log so CI can publish it without adb pull.
+            println("ANDROID8_IMAGE $name $pixels " + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
             main { service.showHandle() }
             val end = SystemClock.elapsedRealtime() + 5000
             while (artwork(panel) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
