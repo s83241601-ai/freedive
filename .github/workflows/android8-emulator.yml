@@ -78,25 +78,16 @@ jobs:
             adb shell settings put secure accessibility_enabled 1
             adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
-            adb shell screencap -p /sdcard/screen-app.png
             adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
-            tail -40 out/emulator-test.log
-            adb shell "ls -l /sdcard/screen-app.png /sdcard/Android/data/dev.freedive.control/files/ 2>&1" > out/device-files.txt 2>&1
-            adb pull /sdcard/screen-app.png out/screen-app.png > out/pull-screen.txt 2>&1
-            for f in mark-circle mark-box mark-arrow
-            do
-              adb pull "/sdcard/Android/data/dev.freedive.control/files/$f.png" "out/$f.png" > "out/pull-$f.txt" 2>&1
-            done
-            adb shell "run-as dev.freedive.control ls -l files 2>&1" > out/device-internal.txt 2>&1
-            adb logcat -d 2>&1 | tail -2000 > out/logcat.txt
-            find out -type f -empty -delete
+            (grep -v '^ANDROID8_IMAGE' out/emulator-test.log | tail -30) > out/summary.txt || true
             true
       - name: Check emulator result
         run: |
-          cat out/device-files.txt || true
-          cat out/device-internal.txt || true
-          cat out/emulator-test.log
+          cat out/summary.txt
           grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.log
       - name: Save emulator output
         if: always()
         uses: actions/upload-artifact@v7
@@ -104,7 +95,7 @@ jobs:
           name: android8-emulator-output
           path: out/*
           if-no-files-found: ignore
-      - name: Publish emulator check images
+      - name: Publish emulator check output
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +105,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" \
               --title "Android 8.0 emulator check" \
-              --notes "Automated Android 8.0 emulator output: app screen, rendered circle, box and arrow marks, test log and logcat." \
+              --notes "Automated Android 8.0 emulator output: Freedive test log with rendered circle, box and arrow marks." \
               --prerelease
           fi
           shopt -s nullglob
