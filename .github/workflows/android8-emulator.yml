@@ -67,6 +67,7 @@ jobs:
           profile: pixel_2
           disable-animations: true
           script: |
+            set +e
             mkdir -p out
             adb shell settings put secure show_ime_with_hard_keyboard 1
             adb install -r build/outputs/apk/control/debug/*.apk
@@ -77,22 +78,25 @@ jobs:
             adb shell settings put secure accessibility_enabled 1
             adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
-            adb shell screencap -p /sdcard/screen-app.png || true
-            adb exec-out cat /sdcard/screen-app.png > out/screen-app.png 2>/dev/null || true
+            adb shell screencap -p /sdcard/screen-app.png
             adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
-            code=$?
-            cat out/emulator-test.log
+            tail -40 out/emulator-test.log
+            adb shell "ls -l /sdcard/screen-app.png /sdcard/Android/data/dev.freedive.control/files/ 2>&1" > out/device-files.txt 2>&1
+            adb pull /sdcard/screen-app.png out/screen-app.png > out/pull-screen.txt 2>&1
             for f in mark-circle mark-box mark-arrow
             do
-              adb exec-out cat "/sdcard/Android/data/dev.freedive.control/files/$f.png" > "out/$f.png" 2>/dev/null || true
-              if [ ! -s "out/$f.png" ]; then
-                adb exec-out run-as dev.freedive.control cat "files/$f.png" > "out/$f.png" 2>/dev/null || true
-              fi
+              adb pull "/sdcard/Android/data/dev.freedive.control/files/$f.png" "out/$f.png" > "out/pull-$f.txt" 2>&1
             done
-            adb logcat -d > out/logcat.txt 2>/dev/null || true
+            adb shell "run-as dev.freedive.control ls -l files 2>&1" > out/device-internal.txt 2>&1
+            adb logcat -d 2>&1 | tail -2000 > out/logcat.txt
             find out -type f -empty -delete
-            test "$code" -eq 0
-            grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
+            true
+      - name: Check emulator result
+        run: |
+          cat out/device-files.txt || true
+          cat out/device-internal.txt || true
+          cat out/emulator-test.log
+          grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
       - name: Save emulator output
         if: always()
         uses: actions/upload-artifact@v7
@@ -106,6 +110,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: android8-emulator
         run: |
+          ls -la out || true
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" \
               --title "Android 8.0 emulator check" \
@@ -114,6 +119,8 @@ jobs:
           fi
           shopt -s nullglob
           files=(out/*)
+          status=0
           for file in "${files[@]}"; do
-            gh release upload "$TAG" "$file" --clobber
+            gh release upload "$TAG" "$file" --clobber || status=1
           done
+          exit $status
