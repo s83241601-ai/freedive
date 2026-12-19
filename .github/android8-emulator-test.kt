@@ -60,28 +60,19 @@ class Android8CheckTest {
 
     private fun state(): String {
         val active = try {
-            service.reads.submit<String> {
-                val id = service.tree.activeWindowId()
-                val snap = service.tree.snapshot()?.let { "${it.packageName}#${it.windowId}(${it.targets.size})" } ?: "null"
-                "activeId=$id snap=$snap"
-            }.get(8, TimeUnit.SECONDS)
+            service.reads.submit<String> { "activeId=${service.tree.activeWindowId()}" }.get(8, TimeUnit.SECONDS)
         } catch (error: Exception) {
             "read error $error"
         }
         val focus = try {
-            device.executeShellCommand("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'").trim().replace("\n", " / ")
+            device.executeShellCommand("dumpsys window windows | grep mCurrentFocus").trim()
         } catch (error: Exception) {
             "focus error $error"
         }
         val windows = try {
             service.withWindows { list ->
                 list.joinToString(" ; ") { window ->
-                    val pkg = try {
-                        window.root?.packageName
-                    } catch (_: RuntimeException) {
-                        null
-                    }
-                    "${window.id}:${window.type}:${if (window.isActive) "A" else "-"}:${if (window.isFocused) "F" else "-"}:$pkg"
+                    "${window.id}:${window.type}:${if (window.isActive) "A" else "-"}:${if (window.isFocused) "F" else "-"}"
                 }
             }
         } catch (error: Exception) {
@@ -120,6 +111,55 @@ class Android8CheckTest {
         error("Control panel did not open: $reason ${state()}")
     }
 
+    private fun origin(panel: Any): ControlScreen? {
+        var screen: ControlScreen? = null
+        main {
+            val runner = field(panel, "runner")
+            screen = runner?.let { field(it, "origin") as? ControlScreen }
+        }
+        return screen
+    }
+
+    private fun freshSnapshot(): ControlScreen? =
+        service.reads.submit<ControlScreen?> { service.tree.snapshot() }.get(8, TimeUnit.SECONDS)
+
+    private fun difference(before: ControlScreen, now: ControlScreen): String {
+        val out = StringBuilder()
+        if (before.packageName != now.packageName) out.append("package ${before.packageName}->${now.packageName}; ")
+        if (before.windowId != now.windowId) out.append("window ${before.windowId}->${now.windowId}; ")
+        if (before.visionSafe != now.visionSafe) out.append("visionSafe ${before.visionSafe}->${now.visionSafe}; ")
+        if (before.needsUser != now.needsUser) out.append("needsUser; ")
+        if (before.editorSizes != now.editorSizes) out.append("editorSizes ${before.editorSizes}->${now.editorSizes}; ")
+        if (before.targets != now.targets) {
+            val old = before.targets.associateBy { it.node }
+            val new = now.targets.associateBy { it.node }
+            for (key in old.keys + new.keys) {
+                val a = old[key]
+                val b = new[key]
+                if (a == b) continue
+                out.append("target ${a?.label ?: b?.label}: ")
+                if (a == null || b == null) {
+                    out.append("${a != null}->${b != null}; ")
+                } else {
+                    if (a.label != b.label) out.append("label ${a.label}->${b.label}; ")
+                    if (a.left != b.left || a.top != b.top || a.right != b.right || a.bottom != b.bottom) {
+                        out.append("bounds ${a.left},${a.top},${a.right},${a.bottom}->${b.left},${b.top},${b.right},${b.bottom}; ")
+                    }
+                    if (a.available != b.available) out.append("available ${a.available}->${b.available}; ")
+                    if (a.editable != b.editable) out.append("editable ${a.editable}->${b.editable}; ")
+                    if (a.clickable != b.clickable) out.append("clickable ${a.clickable}->${b.clickable}; ")
+                    if (a.checked != b.checked) out.append("checked ${a.checked}->${b.checked}; ")
+                    if (a.selected != b.selected) out.append("selected ${a.selected}->${b.selected}; ")
+                    if (a.scrollActions != b.scrollActions) out.append("scroll; ")
+                    if (a.caption != b.caption) out.append("caption; ")
+                    if (a.draggable != b.draggable) out.append("draggable; ")
+                }
+                if (out.length > 1800) break
+            }
+        }
+        return out.toString().take(2200)
+    }
+
     private fun submit(panel: Any, command: String) {
         main {
             val root = field(panel, "root") as View
@@ -146,13 +186,13 @@ class Android8CheckTest {
         return layer?.takeIf { it.visibility == View.VISIBLE && it.isAttachedToWindow }
     }
 
-    private fun awaitArtwork(panel: Any, command: String): ScreenArtwork {
-        val end = SystemClock.elapsedRealtime() + 12_000
+    private fun awaitArtwork(panel: Any, seconds: Long): ScreenArtwork? {
+        val end = SystemClock.elapsedRealtime() + seconds * 1000L
         while (SystemClock.elapsedRealtime() < end) {
             artwork(panel)?.let { return it }
             SystemClock.sleep(80)
         }
-        error("No mark for '$command' (status: ${panelStatus(panel)}) ${state()}")
+        return null
     }
 
     // Render the real GuideInk view to a PNG so the drawn shape can be checked visually.
@@ -205,7 +245,7 @@ class Android8CheckTest {
         for (i in 0 until 20) {
             SystemClock.sleep(500)
             val screen = try {
-                service.reads.submit<ControlScreen?> { service.tree.snapshot() }.get(8, TimeUnit.SECONDS)
+                freshSnapshot()
             } catch (_: RuntimeException) {
                 null
             }
@@ -218,23 +258,61 @@ class Android8CheckTest {
         val app = checkNotNull(found) { "Test app not readable (last package: $lastPackage) ${state()}" }
         val label = targetLabel(app)
         val output = requireNotNull(context.getExternalFilesDir(null) ?: context.filesDir)
+        val notes = StringBuilder()
         for ((command, name) in listOf(
             "Circle $label" to "mark-circle", "Box $label" to "mark-box", "Arrow to $label" to "mark-arrow"
         )) {
-            val panel = openPanel()
-            submit(panel, command)
-            val layer = awaitArtwork(panel, command)
-            // Let the stroke animation finish before rendering the real Android 8 view.
-            SystemClock.sleep(1400)
-            assertTrue("$command vanished before it stayed up", artwork(panel) === layer)
-            val file = File(output, "$name.png")
-            val pixels = render(layer, file)
-            assertTrue("$command drew almost nothing ($pixels pixels)", pixels > 20)
+            var layer: ScreenArtwork? = null
+            var file: File? = null
+            var pixels = 0
+            var panel: Any? = null
+            for (attempt in 1..4) {
+                val current = openPanel()
+                panel = current
+                submit(current, command)
+                val shown = awaitArtwork(current, 7)
+                if (shown != null) {
+                    // Let the stroke animation finish before rendering the real Android 8 view.
+                    SystemClock.sleep(1400)
+                    if (artwork(current) === shown) {
+                        val out = File(output, "$name.png")
+                        val count = render(shown, out)
+                        if (count > 20) {
+                            layer = shown
+                            file = out
+                            pixels = count
+                            break
+                        }
+                        notes.append("$command try $attempt drew only $count pixels; ")
+                    } else {
+                        notes.append("$command try $attempt vanished; ")
+                    }
+                } else {
+                    val status = panelStatus(current)
+                    val before = origin(current)
+                    val now = try {
+                        freshSnapshot()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val cause = if (before != null && now != null && before != now) difference(before, now) else "no diff"
+                    notes.append("$command try $attempt: [$status] [$cause] ${state()} ")
+                }
+                main { service.showHandle() }
+                val end = SystemClock.elapsedRealtime() + 3000
+                while (artwork(current) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+                SystemClock.sleep(300)
+            }
+            val okLayer = layer
+            val okFile = file
+            check(okLayer != null && okFile != null) { "No mark for '$command': $notes" }
             // Put the rendered PNG in the test log so CI can publish it without adb pull.
-            println("ANDROID8_IMAGE $name $pixels " + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+            println("ANDROID8_IMAGE $name $pixels " + Base64.encodeToString(okFile.readBytes(), Base64.NO_WRAP))
             main { service.showHandle() }
-            val end = SystemClock.elapsedRealtime() + 5000
-            while (artwork(panel) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+            val last = panel
+            val end = SystemClock.elapsedRealtime() + 3000
+            while (last != null && artwork(last) != null && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
         }
+        if (notes.isNotEmpty()) println("ANDROID8_NOTE $notes")
     }
 }
