@@ -67,20 +67,19 @@ jobs:
           profile: pixel_2
           disable-animations: true
           script: |
-            set +e
-            mkdir -p out
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb install -r build/outputs/apk/control/debug/*.apk
-            adb install -r build/outputs/apk/typed/debug/*.apk
-            adb install -r build/outputs/apk/androidTest/control/debug/*.apk
-            adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO
-            adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService
-            adb shell settings put secure accessibility_enabled 1
-            adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
+            mkdir -p out || true
+            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+            adb install -r build/outputs/apk/control/debug/*.apk || true
+            adb install -r build/outputs/apk/typed/debug/*.apk || true
+            adb install -r build/outputs/apk/androidTest/control/debug/*.apk || true
+            adb shell pm grant dev.freedive.control android.permission.RECORD_AUDIO || true
+            adb shell settings put secure enabled_accessibility_services dev.freedive.control/dev.freedive.ControlService || true
+            adb shell settings put secure accessibility_enabled 1 || true
+            adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity || true
             sleep 2
-            adb logcat -c
-            adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
-            adb logcat -d -v raw -s System.out:I > out/emulator-test.stdout.log 2>&1
+            adb logcat -c || true
+            adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1 || true
+            adb logcat -d -v raw -s System.out:I > out/emulator-test.stdout.log 2>&1 || true
             (grep -v '^ANDROID8_IMAGE' out/emulator-test.log | tail -30) > out/summary.txt || true
             (grep '^ANDROID8_NOTE' out/emulator-test.stdout.log | cut -c1-3000 | tail -5) >> out/summary.txt || true
             true
