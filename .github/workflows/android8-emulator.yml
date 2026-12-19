@@ -78,16 +78,19 @@ jobs:
             adb shell settings put secure accessibility_enabled 1
             adb shell am start -W -n dev.freedive.control/dev.freedive.ControlActivity
             sleep 2
+            adb logcat -c
             adb shell am instrument -w -r -e android8check true -e class dev.freedive.Android8CheckTest dev.freedive.control.test/androidx.test.runner.AndroidJUnitRunner > out/emulator-test.log 2>&1
+            adb logcat -d -v raw -s System.out:I > out/emulator-test.stdout.log 2>&1
             (grep -v '^ANDROID8_IMAGE' out/emulator-test.log | tail -30) > out/summary.txt || true
+            (grep '^ANDROID8_NOTE' out/emulator-test.stdout.log | cut -c1-3000 | tail -5) >> out/summary.txt || true
             true
       - name: Check emulator result
         run: |
           cat out/summary.txt
           grep -qE '^OK \([1-9][0-9]* tests?\)' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.log
-          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.log
+          grep -q '^ANDROID8_IMAGE mark-circle ' out/emulator-test.stdout.log
+          grep -q '^ANDROID8_IMAGE mark-box ' out/emulator-test.stdout.log
+          grep -q '^ANDROID8_IMAGE mark-arrow ' out/emulator-test.stdout.log
       - name: Save emulator output
         if: always()
         uses: actions/upload-artifact@v7
