@@ -7,7 +7,7 @@ on:
     paths:
       - '.github/workflows/android8-emulator.yml'
       - '.github/android8-emulator-test.kt'
-      - '.github/android8-tasks-test.kt'
+      - '.github/android8-tasks.gz.*'
       - '.github/android8-focus.part1'
 
 permissions:
@@ -34,12 +34,12 @@ jobs:
         run: |
           cat .github/android8-patch.part1 .github/android8-patch.part2 .github/android8-patch.part3 | base64 -d | gzip -dc | git apply --whitespace=nowarn
           cat .github/android8-update.part1 .github/android8-update.part2 .github/android8-update.part3 .github/android8-update.part4 | base64 -d | gzip -dc | git apply --whitespace=nowarn
-          cat .github/android8-focus.part1 | base64 -d | gzip -dc | git apply --whitespace=nowarn
+          gzip -dc .github/android8-focus.part1 | git apply --whitespace=nowarn
       - name: Add Android 8 emulator check tests
         run: |
           mkdir -p src/androidTestControl/kotlin/dev/freedive
           cp .github/android8-emulator-test.kt src/androidTestControl/kotlin/dev/freedive/Android8CheckTest.kt
-          cp .github/android8-tasks-test.kt src/androidTestControl/kotlin/dev/freedive/Android8TasksTest.kt
+          cat .github/android8-tasks.gz.1 .github/android8-tasks.gz.2 .github/android8-tasks.gz.3 | gzip -dc > src/androidTestControl/kotlin/dev/freedive/Android8TasksTest.kt
       - name: Build app and device test APK
         run: ./gradlew assembleControlDebug assembleTypedDebug assembleControlDebugAndroidTest --console=plain
       - name: Enable emulator acceleration
